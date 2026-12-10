@@ -15,8 +15,7 @@ ENTRY_BYTES = bytes.fromhex("004b184701000009")  # ldr r3, [pc]; bx r3; .word 0x
 # Pass zero to keep the background colors while the sprite effects run.
 SEND_OUT_PALETTE_MASK_OFFSET = 0x192012
 SEND_OUT_PALETTE_MASK_BYTES = bytes.fromhex("0022")  # movs r2, #0
-ASSEMBLY = Path(__file__).with_name("seaglass-turn-end.s")
-MIYOO_ASSEMBLY = Path(__file__).with_name("seaglass-miyoo-opening.s")
+ASSEMBLY = Path(__file__).with_name("seaglass-battle-flicker.s")
 # Graphics copies used by the battle sprite sheet loader, health panels, and
 # deferred sprite uploads. The wrappers redirect them only during a staged rebuild.
 SPRITE_CPU_SET_CALLS = (
@@ -27,10 +26,12 @@ SPRITE_CPU_SET_CALLS = (
 SPRITE_CPU_FAST_SET_CALLS = (0x005470,)
 
 
-def assemble(source=ASSEMBLY, *, stage_uncached_turns=False):
+def assemble(source=ASSEMBLY, *, stage_opening=False, stage_uncached_turns=False):
     with tempfile.TemporaryDirectory() as directory:
         obj = Path(directory) / "patch.o"
         command = ["clang", "--target=armv4t-none-eabi"]
+        if stage_opening:
+            command.append("-Wa,-defsym,STAGE_OPENING=1")
         if stage_uncached_turns:
             command.append("-Wa,-defsym,STAGE_UNCACHED_TURNS=1")
         subprocess.run(command + ["-c", str(source), "-o", str(obj)], check=True)
@@ -72,7 +73,7 @@ def thumb_bl(caller, callee):
     )
 
 
-def miyoo_opening_edits(source):
+def opening_staging_edits(source):
     edits = []
     for slot, entry, original, calls in (
         (0xD0, 0x09000003, 0x366DA0, SPRITE_CPU_SET_CALLS),
@@ -91,12 +92,12 @@ def miyoo_opening_edits(source):
     return edits
 
 
-def make_bps(source, payload, remove_send_out_flash=False, miyoo_opening=False):
+def make_bps(source, payload, remove_send_out_flash=False, stage_opening=False):
     edits = [(ENTRY_OFFSET, ENTRY_BYTES)]
     if remove_send_out_flash:
         edits.append((SEND_OUT_PALETTE_MASK_OFFSET, SEND_OUT_PALETTE_MASK_BYTES))
-    if miyoo_opening:
-        edits.extend(miyoo_opening_edits(source))
+    if stage_opening:
+        edits.extend(opening_staging_edits(source))
 
     bps = bytearray(b"BPS1")
     for value in (len(source), len(source) + len(payload), 0):
@@ -126,12 +127,12 @@ def main():
     parser.add_argument("--rom-output", type=Path)
     parser.add_argument("--assembly", type=Path)
     parser.add_argument(
-        "--miyoo-opening", action="store_true",
+        "--stage-opening", action="store_true",
         help="Stage the opening sprite rebuild in work RAM",
     )
     parser.add_argument(
         "--stage-uncached-turns", action="store_true",
-        help="Also stage turn-end rebuilds when the sprite cache cannot be used",
+        help="Stage uncached turn-end rebuilds as well as the opening rebuild",
     )
     parser.add_argument(
         "--remove-send-out-flash", action="store_true",
@@ -141,10 +142,18 @@ def main():
     source = args.source.read_bytes()
     if hashlib.sha256(source).hexdigest() != SOURCE_SHA256:
         parser.error("The input does not match the expected Emerald Seaglass v3.0 ROM")
-    miyoo_opening = args.miyoo_opening or args.stage_uncached_turns
-    assembly = args.assembly or (MIYOO_ASSEMBLY if miyoo_opening else ASSEMBLY)
-    payload = assemble(assembly, stage_uncached_turns=args.stage_uncached_turns)
-    patch, target = make_bps(source, payload, args.remove_send_out_flash, miyoo_opening)
+    stage_opening = args.stage_opening or args.stage_uncached_turns
+    payload = assemble(
+        args.assembly or ASSEMBLY,
+        stage_opening=stage_opening,
+        stage_uncached_turns=args.stage_uncached_turns,
+    )
+    patch, target = make_bps(
+        source,
+        payload,
+        remove_send_out_flash=args.remove_send_out_flash,
+        stage_opening=stage_opening,
+    )
     with args.patch.open("xb") as output:
         output.write(patch)
     if args.rom_output:
